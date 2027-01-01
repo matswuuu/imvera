@@ -1,0 +1,33 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+build/
+dist/
+
+# Tooling caches
+.mypy_cache/
+.pytest_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# Nix / direnv
+result
+result-*
+.direnv/
+
+# Model weights are never committed.
+/models/
+
+# Local catalogs and scratch data; never commit real photos.
+*.db
+*.db-shm
+*.db-wal
+.dev/
+test/
+
+# Editors
+.idea/
+.vscode/

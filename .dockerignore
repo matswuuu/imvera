@@ -1,0 +1,11 @@
+# Only the project sources go into the build context; never photos, catalogs or weights.
+*
+!pyproject.toml
+!uv.lock
+!src/
+!migrations/
+!config/
+!docker/
+
+**/__pycache__/
+**/*.py[cod]

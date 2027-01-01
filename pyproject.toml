@@ -1,0 +1,100 @@
+[project]
+name = "imvera"
+version = "0.1.0.dev0"
+description = "Local-first CLI for cataloging, deduplicating and tagging large image collections"
+requires-python = ">=3.14"
+dependencies = [
+    "alembic>=1.20.1",
+    "imagehash>=5.0.3",
+    "numpy>=2.6.0",
+    "openai>=3.77.0",
+    "pillow>=13.0.0",
+    "pydantic>=2.14.4",
+    "pyyaml>=6.0.5",
+    "sqlalchemy>=2.1.10",
+    "typer>=0.35.0",
+    "watchdog>=7.1.1",
+]
+
+[project.scripts]
+imvera = "imvera.cli:main"
+
+[build-system]
+requires = ["hatchling>=1.27"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/imvera"]
+
+# Migrations and default config live at the repo root (see AGENTS.md); ship them inside
+# the package so an installed `imvera` can find them. `imvera.resources` resolves both.
+[tool.hatch.build.targets.wheel.force-include]
+"migrations" = "imvera/_data/migrations"
+"config/default.yaml" = "imvera/_data/default.yaml"
+
+[tool.hatch.build.targets.sdist]
+include = ["/src", "/migrations", "/config", "/tests", "/alembic.ini", "/AGENTS.md"]
+
+[dependency-groups]
+dev = [
+    "basedpyright>=1.40.3",
+    "mypy>=2.5.0",
+    "pytest>=9.2.0",
+    "ruff>=0.17.8",
+    "types-pyyaml>=6.0.12.20261230",
+]
+
+[tool.ruff]
+line-length = 100
+target-version = "py314"
+src = ["src", "tests"]
+
+[tool.ruff.lint]
+select = [
+    "E", "W", "F", "I", "N", "UP", "B", "A", "C4", "SIM", "RET", "PTH", "PT", "ARG",
+    "BLE", "S", "TID", "TC", "PIE", "PERF", "RUF", "EM", "ISC", "LOG", "G",
+]
+ignore = [
+    "TC001", "TC002", "TC003", # annotations are evaluated lazily (PEP 649); keep imports simple
+]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**" = ["S101", "S311", "S603"]
+"migrations/versions/**" = ["E501"]
+
+[tool.ruff.lint.flake8-tidy-imports]
+ban-relative-imports = "all"
+# Heavy ML runtimes and the AI API client must be imported lazily (inside functions),
+# never at module level.
+banned-module-level-imports = ["onnxruntime", "torch", "cv2", "openai"]
+
+[tool.mypy]
+strict = true
+python_version = "3.14"
+files = ["src", "tests", "migrations"]
+plugins = ["pydantic.mypy"]
+warn_unreachable = true
+enable_error_code = ["ignore-without-code", "redundant-expr", "truthy-bool"]
+
+[tool.pydantic-mypy]
+init_forbid_extra = true
+init_typed = true
+warn_required_dynamic_aliases = true
+
+[tool.basedpyright]
+include = ["src", "tests", "migrations"]
+pythonVersion = "3.14"
+typeCheckingMode = "strict"
+# mypy (strict) is the primary checker; these basedpyright extras mostly duplicate it or
+# flag third-party libraries without complete annotations.
+reportMissingTypeStubs = false
+reportUnknownMemberType = false
+reportUnknownVariableType = false
+reportUnknownArgumentType = false
+reportPrivateUsage = false
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = ["-ra", "--strict-markers", "--strict-config", "--import-mode=importlib"]
+xfail_strict = true
+filterwarnings = ["error"]

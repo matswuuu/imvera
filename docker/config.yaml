@@ -1,0 +1,17 @@
+# Imvera configuration baked into the Docker image (/etc/imvera/config.yaml, the file
+# $IMVERA_CONFIG points to). It is merged over config/default.yaml.
+#
+# To customise, mount your own file over it, e.g. `./imvera.yaml:/etc/imvera/config.yaml:ro`.
+# A mounted file replaces this one, so keep `catalog.database` and `scanner.roots` in it.
+
+catalog:
+  # Keep the catalog on the /data volume so it survives container rebuilds.
+  database: /data/catalog.db
+
+scanner:
+  # Mount every photo folder under /photos; `imvera scan` with no paths scans them all.
+  roots: [/photos]
+
+# Removed duplicates wait in /data/trash (next to the catalog) until `imvera trash purge`
+# deletes them after `trash.retention`. They are copied there from /photos, so /data
+# needs room for them.

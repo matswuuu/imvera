@@ -1,0 +1,223 @@
+# Imvera default configuration.
+#
+# Every setting lives here. A user config file is deep-merged on top of this one; it is
+# looked up in this order: `--config PATH`, $IMVERA_CONFIG, then
+# $XDG_CONFIG_HOME/imvera/config.yaml (~/.config/imvera/config.yaml). Unknown keys are errors.
+# Paths expand `~` and environment variables; relative paths in a user config file are
+# relative to that file's directory.
+
+catalog:
+  # SQLite catalog; the authoritative record of what exists and where.
+  database: ~/.local/share/imvera/catalog.db
+  # Threads used to hash and analyze files. 0 = one per CPU core.
+  workers: 0
+  # Files analyzed per batch; each batch is committed in its own transaction, so an
+  # interrupted scan keeps the batches it finished.
+  batch_size: 256
+
+scanner:
+  # Directories `imvera scan` uses when it is given no paths.
+  roots: []
+  # File extensions (case-insensitive) that count as images.
+  extensions: [.jpg, .jpeg, .png, .webp, .tif, .tiff, .bmp, .gif]
+  # fnmatch patterns. A file or directory is skipped when its name or its path relative
+  # to the scan root matches, e.g. "@eaDir", "*.tmp", "drafts/*".
+  exclude: ["@eaDir", ".thumbnails", "$RECYCLE.BIN", "System Volume Information"]
+  # Also scan files and directories whose names start with a dot.
+  include_hidden: false
+  # Descend into symlinked directories and index symlinked files.
+  follow_symlinks: false
+
+hashing:
+  # Read size for SHA-256, in bytes.
+  chunk_size: 1048576
+  # Perceptual hashes (pHash and dHash, each also of the mirrored picture) for
+  # near-duplicate detection. Hashes are only comparable when they were computed the same
+  # way, so after changing anything here the next `imvera scan` re-hashes every image.
+  perceptual:
+    # Trim plain-coloured borders (frames, letterboxing, padding to a square) before
+    # hashing, so a framed or padded copy still matches the original. Off by default: a
+    # picture shot against a plain white or black backdrop can lose part of the backdrop
+    # too, which moves its hashes away from copies that kept it.
+    trim_borders: false
+    # A row or column counts as border when its brightest and darkest pixels differ by at
+    # most this much (0-255).
+    border_tolerance: 14
+    # Never trim more than this fraction of the width or height from any one side (max 0.45).
+    max_border_fraction: 0.35
+
+metadata:
+  # Read EXIF with ExifTool. When true, a missing exiftool binary is an error.
+  read_exif: true
+  # ExifTool executable name or path.
+  exiftool: exiftool
+
+deduplication:
+  near:
+    # Also group near-duplicates (visually similar images with different bytes).
+    enabled: true
+    # Two images are near-duplicates when both 64-bit perceptual hashes are within
+    # these Hamming distances.
+    phash_max_distance: 6
+    dhash_max_distance: 8
+    # Also match mirror images (flipped left to right, e.g. front-camera selfies and
+    # reposts): an image matches when either its own hashes or its mirrored ones are
+    # within the thresholds.
+    match_mirrored: true
+  # `imvera duplicates ai-check`: ask a vision model whether similar pairs are really the
+  # same photo, or only similar shots (another pose or moment), which are never duplicates.
+  # Candidates are pairs whose perceptual hashes are within the candidate distances below
+  # (with near.match_mirrored, mirrored pairs too). Verdicts are stored per model, so later
+  # runs only ask about new pairs. Pairs judged the same photo with at least
+  # min_confidence form "ai" duplicate groups; removing them needs approval unless
+  # auto_remove lists `ai`.
+  ai:
+    # Any server that speaks the OpenAI Chat Completions API and accepts images. The
+    # pictures are sent to this server: keep it local unless you mean to upload them.
+    #   Ollama     http://localhost:11434/v1
+    #   LM Studio  http://localhost:1234/v1
+    #   llama.cpp  http://localhost:8080/v1   (llama-server with a multimodal model)
+    #   vLLM       http://localhost:8000/v1
+    #   OpenAI     https://api.openai.com/v1  (cloud; needs an API key)
+    # In Docker, a server on the host is http://host.docker.internal:PORT/v1.
+    base_url: http://localhost:11434/v1
+    # Model name as the server knows it; it must accept image input. Required for ai-check.
+    model: ""
+    # Environment variable holding the API key. Local servers usually need none. The key
+    # itself never goes into the config or the catalog.
+    api_key_env: OPENAI_API_KEY
+    # How to ask for a JSON answer: json_schema (structured outputs: OpenAI, Ollama,
+    # LM Studio, llama.cpp, vLLM), json_object, or none (only the prompt asks for JSON).
+    # Answers are parsed leniently either way.
+    response_format: json_schema
+    # Sampling temperature; null leaves it to the server (some models accept no other value).
+    temperature: null
+    # OpenAI image detail: auto, low or high. Local servers usually ignore it.
+    image_detail: auto
+    # Pictures are scaled down so their longest side is at most this many pixels, and sent
+    # as JPEG of this quality.
+    max_image_size: 1024
+    jpeg_quality: 85
+    # Seconds per request, and retries of failed requests (rate limits, server errors).
+    timeout: 120
+    max_retries: 2
+    # Requests in flight at once.
+    concurrency: 2
+    # Pairs within both distances are candidates. Keep them at or above the near-duplicate
+    # distances; higher values catch more edited copies but ask about many more pairs.
+    candidate_phash_max_distance: 10
+    candidate_dhash_max_distance: 14
+    # "Same photo" verdicts below this confidence (0-1) don't group the pair.
+    min_confidence: 0.8
+    # Ask about at most this many new pairs per run, most similar first; 0 = no limit.
+    # `--limit` overrides it.
+    max_pairs: 200
+  # Which copy of a near-duplicate or ai group stays; the others are the ones removed.
+  # (Exact duplicates are the same bytes: the oldest copy stays.)
+  keeper:
+    # Criteria, most important first. Each one keeps only the best candidates by that
+    # measure; the next one decides among those, and so on:
+    #   no_watermark  copies without a watermark, logo, signature or username overlaid
+    #   no_spoiler    copies with nothing hidden: spoiler blur, pixelation or mosaic, black
+    #                 bars, stickers or emoji placed over the picture
+    #   quality       the best technical quality (sharpness, noise, compression artifacts)
+    #                 as the vision model rates it, 1-10
+    #   resolution    the most pixels
+    #   file_size     the largest file (the least compressed)
+    # no_watermark, no_spoiler and quality come from `imvera duplicates rank`, which asks
+    # the vision model configured in deduplication.ai about each picture in near and ai
+    # groups. Until every candidate in a group is assessed they are skipped for it.
+    # Remaining ties go to the most pixels, then the largest file, then the oldest copy.
+    order: [no_watermark, no_spoiler, quality, resolution, file_size]
+    # Quality scores at most this many points below the best count as equally good (0-9),
+    # so a small difference in the model's rating doesn't decide on its own.
+    quality_tolerance: 1
+    # `imvera duplicates rank` assesses at most this many new pictures per run; 0 = no
+    # limit. `--limit` overrides it.
+    max_images: 500
+  # Duplicates `imvera duplicates remove` may move to the trash without approval, by how
+  # they were found:
+  #   exact     byte-identical copies (same SHA-256); the oldest copy is kept
+  #   near      near-duplicates (perceptual hashes within the thresholds above)
+  #   mirrored  near-duplicates that only match as mirror images (needs `near` too)
+  #   ai        pairs a vision model judged the same photo (`imvera duplicates ai-check`)
+  # Near-duplicate and ai groups keep the best copy by keeper.order above.
+  # Groups found any other way are removed only after `imvera duplicates approve`.
+  # [] means every removal needs approval.
+  auto_remove: [exact]
+
+# `imvera tag ai`: a vision model tags pictures (namespace:name, e.g. character:Raiden
+# Shogun). It uses the server and connection settings in deduplication.ai (base_url,
+# api_key_env, response_format, image size, timeout, concurrency, ...); the pictures are
+# sent to that server. Model tags are stored per model next to manual tags, which are never
+# changed. Each picture is tagged once per model: after changing the namespaces or
+# min_confidence, `imvera tag ai --retag` asks again.
+tagging:
+  # Model name as the server knows it; it must accept image input. "" = deduplication.ai.model.
+  model: ""
+  # The namespaces the model may use, each with a description of what belongs in it (the
+  # model reads the description). Add your own, or set one to null to drop it.
+  namespaces:
+    character: >-
+      The fictional character a person is dressed as or the picture depicts, by their
+      official English name, e.g. "Raiden Shogun". Only characters you recognise.
+    series: >-
+      The game, anime, manga, film, show or other work that character comes from, by its
+      official English title, e.g. "Genshin Impact".
+    general: >-
+      What is visible, as short lowercase English words or phrases: costume pieces, props
+      and weapons, hair colour, setting or location, shot type (portrait, full body,
+      group), e.g. "katana", "wig", "outdoor", "full body".
+  # Tags the model is less sure about than this (0-1) are not stored.
+  min_confidence: 0.5
+  # At most this many tags per picture, the most confident first.
+  max_tags: 25
+  # `imvera tag ai` tags at most this many new pictures per run; 0 = no limit. `--limit`
+  # overrides it.
+  max_images: 500
+
+trash:
+  # Where removed files go. `imvera restore` moves them back; `imvera trash purge` deletes
+  # them for good once the retention period is over. null = a `trash` directory next to
+  # the catalog database. Moves within one filesystem are renames; across filesystems
+  # files are copied, verified, then removed, so the trash needs room for them.
+  directory: null
+  # How long removed files stay restorable: e.g. 30d, 12h, 2w (units w, d, h, m, s).
+  retention: 30d
+
+# `imvera watch`: keep the catalog up to date without running commands by hand. It scans
+# scanner.roots (or the paths it is given), then runs the steps switched on below, the same
+# as the commands of the same name: once at start, after files under the roots change, and
+# every `interval`. A run after a file change stops after the scan when the scan found
+# nothing new, changed or missing. The AI steps are skipped while no vision model is
+# configured (deduplication.ai.model, tagging.model).
+watch:
+  # React to files being added, changed, moved or deleted under the roots (inotify on
+  # Linux). Network shares (NFS, SMB) and some container mounts report no changes; the
+  # interval below still catches those.
+  on_change: true
+  # Wait until no file has changed for this long before running, so copying a whole
+  # folder causes one run, not one per file (units w, d, h, m, s).
+  debounce: 30s
+  # Also run this often, whether or not a change was seen. 0 = only after changes.
+  interval: 6h
+  # `imvera tag ai`: tag new pictures (at most tagging.max_images per run).
+  tagging: true
+  deduplication:
+    # `imvera duplicates find`: rebuild the exact and near groups.
+    find: true
+    # `imvera duplicates ai-check`: ask the vision model about new candidate pairs (at most
+    # deduplication.ai.max_pairs per run).
+    ai_check: true
+    # `imvera duplicates rank`: assess new pictures in near and ai groups, to pick keepers
+    # (at most deduplication.keeper.max_images per run).
+    rank: true
+    # `imvera duplicates remove`: move redundant copies to the trash, following
+    # deduplication.auto_remove and approvals, exactly like the command. It is skipped when
+    # this run's assessment did not cover every picture in near or ai groups and
+    # auto_remove lists near, mirrored or ai, so a keeper is never picked without it.
+    remove: true
+
+logging:
+  # DEBUG, INFO, WARNING or ERROR. `-v` / `-q` on the command line override it.
+  level: INFO
