@@ -1,7 +1,5 @@
 # Imvera
 
-## What it does and how
-
 Imvera is a local-first CLI that catalogs large image collections: it finds and removes duplicates, keeps the best copy, and tags pictures.
 The optional AI features send pictures to a vision model server you configure (Ollama, LM Studio, llama.cpp, vLLM or OpenAI).
 
@@ -16,7 +14,7 @@ The optional AI features send pictures to a vision model server you configure (O
 4. **Tag**: with a vision model ([details](#tagging)).
 5. **Automate**: `imvera watch` runs all of this on file changes and on a schedule.
 
-## Quick start (Docker Compose)
+## Quick start
 
 
 | Path                      | Purpose                                                                                   |
