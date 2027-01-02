@@ -146,17 +146,19 @@ deduplication:
   # [] means every removal needs approval.
   auto_remove: [exact]
 
-# `imvera tag`: a vision model tags pictures (namespace:name, e.g. character:Raiden
-# Shogun). It uses the server and connection settings in deduplication.ai (base_url,
+# `imvera tag`: a model tags pictures (namespace:name, e.g. character:Raiden
+# Shogun). The vision model uses the server and connection settings in deduplication.ai (base_url,
 # api_key_env, response_format, image size, timeout, concurrency, ...); the pictures are
 # sent to that server. Model tags are stored per model next to manual tags, which are never
 # changed. Each picture is tagged once per model: after changing the namespaces or
 # min_confidence, `imvera tag --retag` asks again.
 tagging:
   # How `imvera tag` and `imvera watch` tag pictures, the most trusted method first:
-  #   web  a reverse image search (see `web` below). UPLOADS THE PICTURES
-  #        TO GOOGLE, so it is not listed by default.
-  #   ai   the vision model
+  #   cosplay  a classifier on this machine that names cosplay characters (see `cosplay`
+  #            below). Needs a model file, so it is not listed by default.
+  #   web      a reverse image search (see `web` below). UPLOADS THE PICTURES
+  #            TO GOOGLE, so it is not listed by default.
+  #   ai       the vision model
   # Each namespace is filled by the first method that finds something for it: with
   # [web, ai], a character found on the web replaces the model's guess, and the model
   # still adds `general` tags and whatever the web didn't know. A later method skips
@@ -187,6 +189,14 @@ tagging:
   # The `ai` method tags at most this many new pictures per run; 0 = no limit. `--limit`
   # overrides it.
   max_images: 500
+  # The `cosplay` method: GwenRB/cosplay-characters, which knows about 600 characters and
+  # runs on the CPU. It fills only the `character` namespace; list `ai` after it for the
+  # rest and for characters it doesn't know.
+  cosplay:
+    # The .onnx file made by tools/export_cosplay_model.py (see the README).
+    model: null
+    # It names some character for every picture, so less certain answers (0-1) are not stored.
+    min_confidence: 0.5
   # The `web` method: look each picture up with a reverse image search (Google Cloud Vision
   # Web Detection) and let the model above (here a text-only one will do) turn the page
   # titles and labels found into tags. Helps with characters the vision model doesn't
@@ -223,7 +233,7 @@ trash:
 # scanner.roots (or the paths it is given), then runs the steps switched on below, the same
 # as the commands of the same name: once at start, after files under the roots change, and
 # every `interval`. A run after a file change stops after the scan when the scan found
-# nothing new, changed or missing. The AI steps are skipped while no vision model is
+# nothing new, changed or missing. Steps that need a vision model are skipped while none is
 # configured (deduplication.ai.model, tagging.model).
 watch:
   # React to files being added, changed, moved or deleted under the roots (inotify on

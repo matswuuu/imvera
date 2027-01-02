@@ -1,6 +1,6 @@
-"""`imvera tag`: tags from a vision model and a reverse image search, in the configured order
-or from one of them (`--method`), and manual tags (`tag add`, `tag remove`). Tags belong to
-image content, so every copy of a file shares them."""
+"""`imvera tag`: tags from a vision model, a cosplay classifier and a reverse image search, in
+the configured order or from one of them (`--method`), and manual tags (`tag add`, `tag
+remove`). Tags belong to image content, so every copy of a file shares them."""
 
 from collections.abc import Collection, Sequence
 from functools import partial
@@ -45,6 +45,7 @@ from imvera.tagging.ai_tagging import (
     TagTarget,
     run_tagging,
 )
+from imvera.tagging.cosplay_tagger import COSPLAY_NAMESPACE, CosplayTagger
 from imvera.tagging.models import loaded
 from imvera.tagging.web_search import GoogleWebSearch
 from imvera.tagging.web_tagger import WebClueTagger
@@ -62,9 +63,9 @@ class _TagGroup(TyperGroup):
 
 app = typer.Typer(
     cls=_TagGroup,
-    help="Tag pictures with a vision model or a web search: `imvera tag [PATHS] [--method "
-    "web|ai]` (options: `imvera tag run --help`). The other commands add, remove and list "
-    "tags by hand.",
+    help="Tag pictures with a vision model, a local cosplay classifier or a web search: "
+    "`imvera tag [PATHS] [--method cosplay|web|ai]` (options: `imvera tag run --help`). "
+    "The other commands add, remove and list tags by hand.",
     subcommand_metavar="[PATHS]... | COMMAND [ARGS]...",
 )
 
@@ -73,6 +74,11 @@ TagsOption = Annotated[
     list[str],
     typer.Option("--tag", "-t", help="Tag as namespace:name, e.g. 'character:Raiden Shogun'."),
 ]
+
+# Decoding keeps a few threads busy; ONNX Runtime spreads each picture over the cores.
+_COSPLAY_CONCURRENCY = 4
+# JPEGs are decoded at a reduced scale, still well above the classifier's input.
+_COSPLAY_IMAGE_SIZE = 1024
 
 _PAST_TENSE = {"add": "Added", "remove": "Removed"}
 
@@ -179,8 +185,9 @@ def run(
         typer.Option(
             "--method",
             "-m",
-            help="Use only this method, whatever tagging.order says: web (reverse image search, "
-            "UPLOADS THE PICTURES TO GOOGLE) or ai (vision model). Default: every method in "
+            help="Use only this method, whatever tagging.order says: cosplay (local "
+            "classifier), web (reverse image search, UPLOADS THE PICTURES TO GOOGLE) or ai "
+            "(vision model). Default: every method in "
             "tagging.order.",
             show_default=False,
         ),
@@ -191,8 +198,8 @@ def run(
             "--limit",
             ge=0,
             help="Send at most this many new pictures per method (default: tagging.max_images "
-            "for ai, tagging.web.max_images for web; 0 = no limit). tagging.web.monthly_limit "
-            "applies either way.",
+            "for ai, tagging.web.max_images for web, none for cosplay; 0 = no limit). "
+            "tagging.web.monthly_limit applies either way.",
             show_default=False,
         ),
     ] = None,
@@ -216,6 +223,9 @@ def run(
 
     ai: a vision model (tagging.model, on the server in deduplication.ai) looks at each
     picture. The pictures are sent to that server.
+
+    cosplay: a classifier on this machine (tagging.cosplay.model) names the character a
+    cosplayer is dressed as. Nothing is sent anywhere.
 
     web: UPLOADS THE PICTURES TO GOOGLE for a reverse image search (Cloud Vision Web
     Detection; needs an API key in the environment variable named by
@@ -242,12 +252,16 @@ def run(
             results.append({"method": current, **_web_json(found)})
             show = partial(_print_web, found)
         else:
-            report = run_ai_tagging_method(
+            run_method = (
+                run_cosplay_tagging_method if current == "cosplay" else run_ai_tagging_method
+            )
+            report = run_method(
                 state, paths, limit=limit, retag=retag, after=after, dry_run=dry_run
             )
+            server = base_url if current == "ai" else None
             stopped = stopped or report.stopped is not None
-            results.append({"method": current, **_tagging_json(report, base_url)})
-            show = partial(_print_tagging, report, base_url)
+            results.append({"method": current, **_tagging_json(report, server)})
+            show = partial(_print_tagging, report, server)
         if not as_json:
             typer.echo(f"== {current}")
             show()
@@ -303,16 +317,53 @@ def _run_tagging(
 ) -> TaggingReport:
     return run_tagging(
         db,
-        connection,
         targets,
+        model=connection.model,
         tagger_version=TAGGER_VERSION,
         tagger=tagger,
         min_confidence=settings.tagging.min_confidence,
         max_tags=settings.tagging.max_tags,
+        concurrency=connection.concurrency,
+        max_image_size=connection.max_image_size,
         limit=cap,
         retag=retag,
         dry_run=dry_run,
     )
+
+
+def run_cosplay_tagging_method(
+    state: AppState,
+    paths: Sequence[Path] | None,
+    *,
+    limit: int | None = None,
+    retag: bool = False,
+    after: Sequence[TaggingMethod] = (),
+    dry_run: bool,
+) -> TaggingReport:
+    """The `cosplay` method of `imvera tag`, without the output (also a step of `imvera
+    watch`). Skips pictures the methods in `after` gave a character. A dry run loads the
+    model too: its revision decides which pictures are still to be tagged."""
+    tagging = state.settings.tagging
+    with (
+        loaded(CosplayTagger(), tagging.cosplay.model_dump()) as tagger,
+        state.open_database(write_mode(dry_run)) as db,
+    ):
+        with db.session() as session, session.begin():
+            targets = _unfilled(session, _tag_targets(session, paths), after, [COSPLAY_NAMESPACE])
+        return run_tagging(
+            db,
+            targets,
+            model=tagger.name,
+            tagger_version=tagger.tagger_version,
+            tagger=tagger,
+            min_confidence=tagging.cosplay.min_confidence,
+            max_tags=1,
+            concurrency=_COSPLAY_CONCURRENCY,
+            max_image_size=_COSPLAY_IMAGE_SIZE,
+            limit=limit or 0,
+            retag=retag,
+            dry_run=dry_run,
+        )
 
 
 def run_web_tagging_method(
@@ -448,7 +499,7 @@ def _web_json(report: WebTaggingReport) -> dict[str, Any]:
     }
 
 
-def _tagging_json(report: TaggingReport, base_url: str) -> dict[str, Any]:
+def _tagging_json(report: TaggingReport, base_url: str | None) -> dict[str, Any]:
     return {
         "dry_run": report.dry_run,
         "model": report.model,
@@ -464,10 +515,11 @@ def _tagging_json(report: TaggingReport, base_url: str) -> dict[str, Any]:
     }
 
 
-def _print_tagging(report: TaggingReport, base_url: str) -> None:
+def _print_tagging(report: TaggingReport, base_url: str | None) -> None:
+    """`base_url` is the model's server; None for a model on this machine."""
     if report.dry_run:
         typer.echo("Dry run: nothing was sent to the model, and nothing was stored.")
-    typer.echo(f"Model: {report.model} at {base_url}")
+    typer.echo(f"Model: {report.model} {f'at {base_url}' if base_url else '(local)'}")
     typer.echo(f"Pictures: {report.targets} ({report.already_tagged} tagged before)")
     if report.dry_run:
         typer.echo(f"Would tag {plural(report.pending, 'picture')}.")
@@ -479,8 +531,8 @@ def _print_tagging(report: TaggingReport, base_url: str) -> None:
         )
         if report.pending:
             typer.echo(
-                f"{plural(report.pending, 'picture')} left for later runs (--limit or "
-                "tagging.max_images)."
+                f"{plural(report.pending, 'picture')} left for later runs "
+                f"({'--limit or tagging.max_images' if base_url else '--limit'})."
             )
     _echo_results(report.tagged, report.failed)
     if report.stopped is not None:

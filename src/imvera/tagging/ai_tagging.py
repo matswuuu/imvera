@@ -1,8 +1,9 @@
-"""The `ai` method of `imvera tag`: ask a vision model to tag pictures, and store its tags.
+"""Let a model tag pictures, and store its tags: the `ai` method of `imvera tag` with a vision
+model, the `cosplay` method with a local classifier.
 
 Tags attach to image content and are stored as `image_tags` rows whose source is the
-model name as the server knows it (source_version: the tagger version), next to manual
-tags, which are never touched. `image_taggings` records each picture a model has tagged,
+model name (source_version: the tagger version), next to manual tags, which are never
+touched. `image_taggings` records each picture a model has tagged,
 also when it found nothing worth keeping, so each picture is asked about once per model
 and tagger version (unless `retag`). Which pictures to tag is the caller's choice.
 
@@ -17,7 +18,6 @@ from dataclasses import dataclass, field
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from imvera.config import AiDuplicateSettings
 from imvera.storage import Database, utcnow
 from imvera.tagging.models.base import ImageModel, TagPrediction
 from imvera.tagging.models.batch import Answered, ask_in_waves
@@ -68,27 +68,30 @@ class TaggingReport:
 
 def run_tagging(
     database: Database,
-    connection: AiDuplicateSettings,
     targets: Sequence[TagTarget],
     *,
+    model: str,
     tagger_version: str,
     tagger: ImageModel[list[TagPrediction]] | None,
     min_confidence: float,
     max_tags: int,
+    concurrency: int,
+    max_image_size: int,
     limit: int = 0,
     retag: bool = False,
     dry_run: bool = False,
 ) -> TaggingReport:
-    """Ask `tagger` about the `targets` the model (`connection.model`) has not tagged yet
-    (every target with `retag`), at most `limit` of them (0: no cap), and store the tags.
+    """Ask `tagger` about the `targets` that `model` (the name recorded as the tags' source)
+    has not tagged yet (every target with `retag`), at most `limit` of them (0: no cap), and
+    store the tags.
     `tagger` must be loaded; it may be None in a dry run, which asks nothing and writes
     nothing."""
-    if connection.model == MANUAL_SOURCE:
+    if model == MANUAL_SOURCE:
         msg = f"a model named {MANUAL_SOURCE!r} would be confused with manual tags"
         raise ValueError(msg)
     report = TaggingReport(
         dry_run=dry_run,
-        model=connection.model,
+        model=model,
         tagger_version=tagger_version,
         min_confidence=min_confidence,
     )
@@ -99,9 +102,7 @@ def run_tagging(
     report.targets = len(unique)
     with database.session() as session:
         with session.begin():
-            known = tagged_image_ids(
-                session, connection.model, tagger_version, [t.image_id for t in unique]
-            )
+            known = tagged_image_ids(session, model, tagger_version, [t.image_id for t in unique])
         report.already_tagged = len(known)
         todo = unique if retag else [target for target in unique if target.image_id not in known]
         if limit:
@@ -116,7 +117,7 @@ def run_tagging(
                 keep_tags(item.item, item.result, min_confidence, max_tags) for item in answered
             ]
             with session.begin():
-                save_tags(session, connection.model, tagger_version, kept)
+                save_tags(session, model, tagger_version, kept)
             report.tagged.extend(kept)
 
         run = ask_in_waves(
@@ -124,8 +125,8 @@ def run_tagging(
             todo,
             path_of=lambda target: target.path,
             save=save,
-            concurrency=connection.concurrency,
-            max_image_size=connection.max_image_size,
+            concurrency=concurrency,
+            max_image_size=max_image_size,
             action="tag",
         )
         report.failed.extend(

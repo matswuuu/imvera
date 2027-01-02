@@ -14,8 +14,10 @@ from sqlalchemy.orm import Session
 
 from imvera.config import TaggingMethod
 from imvera.storage import utcnow
-from imvera.tagging.schema import MANUAL_SOURCE, WEB_SOURCE, ImageTag, Tag
+from imvera.tagging.schema import COSPLAY_SOURCE, MANUAL_SOURCE, WEB_SOURCE, ImageTag, Tag
 from imvera.tagging.tags import TagName
+
+_METHODS: dict[str, TaggingMethod] = {COSPLAY_SOURCE: "cosplay", WEB_SOURCE: "web"}
 
 
 @dataclass(frozen=True, slots=True)
@@ -205,7 +207,7 @@ def filled_namespaces(session: Session, methods: Collection[TaggingMethod]) -> d
 
 def _method(source: str) -> TaggingMethod:
     """The method behind an automated tag's source."""
-    return "web" if source == WEB_SOURCE else "ai"
+    return _METHODS.get(source, "ai")
 
 
 def get_or_create_tags(session: Session, names: Iterable[TagName]) -> dict[TagName, Tag]:

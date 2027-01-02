@@ -2,6 +2,7 @@
 
 Imvera is a local-first CLI that catalogs large image collections: it finds and removes duplicates, keeps the best copy, and tags pictures.
 The optional AI features send pictures to a vision model server you configure (Ollama, LM Studio, llama.cpp, vLLM or OpenAI).
+The optional cosplay character tagger runs inside Imvera itself.
 The optional web search uploads pictures to Google.
 
 1. **Scan**: index every image into a SQLite catalog with its metadata/EXIF, SHA-256 and
@@ -12,7 +13,7 @@ The optional web search uploads pictures to Google.
 3. **Remove**: keep the oldest or best copy and move the rest to a trash folder, with
    SHA-256 checks and an audit log. Files can be restored until the retention period
    ends.
-4. **Tag**: with a vision model or a reverse image search ([details](#tagging)).
+4. **Tag**: with a vision model, a local cosplay classifier or a reverse image search ([details](#tagging)).
 5. **Automate**: `imvera watch` runs all of this on file changes and on a schedule.
 
 ## Quick start
@@ -174,13 +175,13 @@ docker compose run --rm imvera tag list /photos/cosplay/shot.jpg
 docker compose run --rm imvera tag --dry-run           # how many pictures it would send
 docker compose run --rm imvera tag                     # every method in tagging.order
 docker compose run --rm imvera tag /photos/events      # only these files or folders
-docker compose run --rm imvera tag --method ai         # only the vision model (or: web)
+docker compose run --rm imvera tag --method ai         # only the vision model (or: cosplay, web)
 docker compose run --rm imvera tag --method ai --retag # ask again, replacing this model's tags
 docker compose run --rm imvera tag run --help          # all options
 ```
 
 **Order of methods.** `tagging.order` lists the automatic methods, the most trusted first:
-`ai` (vision model) and `web` (reverse image search). `tag` and `watch` run them in that
+`ai` (vision model), `cosplay` (local character classifier) and `web` (reverse image search). `tag` and `watch` run them in that
 order. Each namespace is filled by the first method that finds something for it. With
 `order: [web, ai]`, a character found on the web replaces the model's guess, while the model
 still adds `general` tags and the characters the web didn't know.
@@ -190,7 +191,7 @@ still adds `general` tags and the characters the web didn't know.
   searches where the model found no character or no series.
 - Overruled tags stay in the catalog. `tag list` hides them, `tag list --all` shows them, and
   changing the order applies at once.
-- `tag --method ai` or `--method web` runs one method on its own, whatever the order.
+- `tag --method ai` (or `cosplay`, `web`) runs one method on its own, whatever the order.
   Tags from a method that isn't listed are always shown.
 
 **AI tagging (`ai`).** This method sends each picture to the vision model configured in
@@ -206,6 +207,39 @@ confident first.
   After changing `namespaces` or `min_confidence`, `--retag` asks again. A different model
   tags again, and its tags are kept separately.
 - An edited file (new content) is tagged again on the next run.
+
+**Cosplay tagging (`cosplay`).** A small classifier,
+[GwenRB/cosplay-characters](https://huggingface.co/GwenRB/cosplay-characters) (Apache-2.0),
+names the character a cosplayer is dressed as. It runs on the CPU inside Imvera, so no picture
+leaves the machine and no server is needed. It is published as PyTorch weights; convert it
+once to ONNX, outside the container:
+
+```sh
+rev=3a5257b45e77b82268cd33e3cca86898d577c348   # the version to use
+mkdir -p weights models
+for f in config.json model.safetensors; do
+  curl -Lo weights/$f https://huggingface.co/GwenRB/cosplay-characters/resolve/$rev/$f
+done
+uv run --no-project --with torch --with timm --with onnx --with onnxscript \
+  python tools/export_cosplay_model.py weights models/cosplay-characters.onnx --revision $rev
+```
+
+Mount it (`./models:/models:ro` under `volumes:`) and name it in your config:
+
+```yaml
+tagging:
+  order: [cosplay, ai]
+  cosplay:
+    model: /models/cosplay-characters.onnx
+```
+
+- It knows [about 600 characters](https://huggingface.co/GwenRB/cosplay-characters/blob/main/LABELS.md)
+  and names one of them for every picture, even when none fits. Answers below
+  `tagging.cosplay.min_confidence` are not stored, but a confident wrong answer is possible.
+- It only fills `character`. List `ai` after it for the other namespaces and for characters
+  it doesn't know.
+- Its tags have the source `cosplay-characters`. Each picture is tagged once per version of
+  the model; `--retag` applies a changed `min_confidence`.
 
 **Web tagging (`web`).** Local vision models often don't know anime and game characters. This
 method looks pictures up with a reverse image search (Google Cloud Vision Web Detection) instead.
@@ -301,8 +335,8 @@ deduplication:
                                # [] = everything needs `duplicates approve`
 
 tagging:
-  order: [ai]                  # methods for `tag` and `watch`, most trusted first: ai, web
-                               # (web uploads pictures to Google), e.g. [web, ai]
+  order: [ai]                  # methods for `tag` and `watch`, most trusted first: ai, cosplay, web
+                               # (web uploads pictures to Google), e.g. [cosplay, ai]
   model: ""                    # "" = deduplication.ai.model
   namespaces:                  # namespace -> what belongs in it (the model reads this); merged with the defaults
     character: The fictional character a person is dressed as, by official English name.
@@ -313,6 +347,9 @@ tagging:
   min_confidence: 0.5          # tags below this confidence (0-1) are not stored
   max_tags: 25                 # at most this many tags per picture (1-200), most confident first
   max_images: 500              # new pictures tagged by `ai` per run; 0 = no limit (--limit overrides)
+  cosplay:                     # the `cosplay` method: local character classifier
+    model: null                # its .onnx file, made by tools/export_cosplay_model.py
+    min_confidence: 0.5        # answers below this (0-1) are not stored
   web:                         # the `web` method: reverse image search; UPLOADS PICTURES TO GOOGLE
     api_key_env: GOOGLE_VISION_API_KEY  # env variable holding the Google Cloud API key
     namespaces: [character, series]     # which of the namespaces above it may fill

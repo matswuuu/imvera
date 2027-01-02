@@ -165,9 +165,16 @@ TAG_NAMESPACE_PATTERN = r"^[a-z0-9][a-z0-9_.-]{0,63}$"
 """What a tag namespace may look like (`imvera.tagging.TagName` enforces the same)."""
 
 
-type TaggingMethod = Literal["web", "ai"]
-"""How pictures are tagged automatically, for `tagging.order`: a reverse image search
-(`web`) or a vision model (`ai`)."""
+type TaggingMethod = Literal["cosplay", "web", "ai"]
+"""How pictures are tagged automatically, for `tagging.order`: a local classifier of cosplay
+characters (`cosplay`), a reverse image search (`web`) or a vision model (`ai`)."""
+
+
+class CosplayTaggingSettings(_Section):
+    """The `cosplay` method of `imvera tag`: a local classifier run with ONNX Runtime."""
+
+    model: ExpandedPath | None
+    min_confidence: Annotated[float, Field(ge=0, le=1)]
 
 
 class WebTaggingSettings(_Section):
@@ -196,6 +203,7 @@ class TaggingSettings(_Section):
     min_confidence: Annotated[float, Field(ge=0, le=1)]
     max_tags: Annotated[int, Field(ge=1, le=200)]
     max_images: Annotated[int, Field(ge=0)]
+    cosplay: CosplayTaggingSettings
     web: WebTaggingSettings
 
     @field_validator("order")

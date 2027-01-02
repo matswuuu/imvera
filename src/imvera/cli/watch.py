@@ -25,7 +25,12 @@ from imvera.cli.duplicates import (
     run_remove,
 )
 from imvera.cli.scan import run_scan, scan_roots
-from imvera.cli.tags import run_ai_tagging_method, run_web_tagging_method, tagging_model
+from imvera.cli.tags import (
+    run_ai_tagging_method,
+    run_cosplay_tagging_method,
+    run_web_tagging_method,
+    tagging_model,
+)
 from imvera.config import AutoRemoveMethod, TaggingMethod
 from imvera.errors import ImveraError
 from imvera.workers import ChangeWatcher, Trigger, WatchLoop
@@ -158,13 +163,19 @@ class _Pipeline:
         watch = settings.watch
         steps = watch.deduplication
         has_model = bool(settings.deduplication.ai.model)
-        self._tag = watch.tagging and bool(tagging_model(settings))
+        # Only the local classifier works without a vision model; `web` needs one to read results.
+        self._tag_methods: tuple[TaggingMethod, ...] = tuple(
+            method
+            for method in settings.tagging.order
+            if watch.tagging and (method == "cosplay" or tagging_model(settings))
+        )
         self._find = steps.find
         self._ai_check = steps.ai_check and has_model
         self._rank = steps.rank and has_model and ranks_with_ai(settings.deduplication)
         self._remove = steps.remove
-        if watch.tagging and not self._tag:
-            logger.info("tag: off, no vision model configured (tagging.model)")
+        if watch.tagging and len(self._tag_methods) < len(settings.tagging.order):
+            off = [m for m in settings.tagging.order if m not in self._tag_methods]
+            logger.info("tag (%s): off, no vision model configured", ", ".join(off))
         if steps.ai_check and not has_model:
             logger.info("duplicates ai-check: off, no vision model configured")
         if steps.rank and not self._rank:
@@ -190,8 +201,7 @@ class _Pipeline:
             logger.info("Nothing changed; skipping the other steps")
             return
 
-        if self._tag:
-            self._tag_pictures()
+        self._tag_pictures()
         find_ok = True
         if self._find:
             find_ok = self._find_duplicates()
@@ -243,37 +253,35 @@ class _Pipeline:
 
     def _tag_pictures(self) -> None:
         """`imvera tag`, each method as its own step: one that fails doesn't stop the next."""
-        order = self._state.settings.tagging.order
+        order = self._tag_methods
         for position, method in enumerate(order):
             if method == "web":
                 self._tag_from_web(order[:position])
             else:
-                self._tag_with_model(order[:position])
+                self._tag_with_model(method, order[:position])
 
-    def _tag_with_model(self, after: Sequence[TaggingMethod]) -> None:
+    def _tag_with_model(self, method: TaggingMethod, after: Sequence[TaggingMethod]) -> None:
+        name = f"tag ({method})"
+        run = run_cosplay_tagging_method if method == "cosplay" else run_ai_tagging_method
         report = self._step(
-            "tag (ai)",
-            lambda: run_ai_tagging_method(self._state, None, after=after, dry_run=self._dry_run),
+            name, lambda: run(self._state, None, after=after, dry_run=self._dry_run)
         )
         if report is None:
             return
         if report.dry_run:
-            logger.info(
-                "%s: would tag %s", self._prefix("tag (ai)"), plural(report.pending, "picture")
-            )
+            logger.info("%s: would tag %s", self._prefix(name), plural(report.pending, "picture"))
             return
         tags = sum(len(item.tags) for item in report.tagged)
         logger.info(
-            "tag (ai): tagged %s with %s, %d failed, %d left for later runs",
+            "%s: tagged %s with %s, %d failed, %d left for later runs",
+            name,
             plural(len(report.tagged), "picture"),
             plural(tags, "tag"),
             len(report.failed),
             report.pending,
         )
-        self._log_paths(
-            "tag (ai): failed", [f"{i.target.path}: {i.message}" for i in report.failed]
-        )
-        self._check_stopped("tag (ai)", report.stopped)
+        self._log_paths(f"{name}: failed", [f"{i.target.path}: {i.message}" for i in report.failed])
+        self._check_stopped(name, report.stopped)
 
     def _tag_from_web(self, after: Sequence[TaggingMethod]) -> None:
         report = self._step(

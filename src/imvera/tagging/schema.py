@@ -14,8 +14,10 @@ from imvera.storage import Base
 MANUAL_SOURCE = "manual"
 """`image_tags.source` for tags a person applied. Automated taggers never touch these rows."""
 WEB_SOURCE = "google-web-detection"
-"""`image_tags.source` for tags from a reverse image search. Any other source is the name of
-a vision model."""
+"""`image_tags.source` for tags from a reverse image search."""
+COSPLAY_SOURCE = "cosplay-characters"
+"""`image_tags.source` for tags from the local cosplay classifier. Any other source is the
+name of a vision model."""
 
 
 class Tag(Base):
@@ -52,7 +54,7 @@ class ImageTag(Base):
 
 
 class ImageTagging(Base):
-    """A vision model tagged this picture (`imvera tag`, method `ai`). Recorded even when the model
+    """A model tagged this picture (`imvera tag`). Recorded even when the model
     found nothing worth a tag, so the picture isn't sent again. The tags themselves are
     `image_tags` rows whose source is the model.
 

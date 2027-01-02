@@ -3,11 +3,20 @@
 Manual tags and the tag tables are exported here. `tagging.models` defines the interface
 every model implements. AI tagging (`imvera tag`, method `ai`) lives in `tagging.ai_tagger` (the
 OpenAI-compatible model) and `tagging.ai_tagging` (the run), web tagging (method `web`)
-in `tagging.web_search`, `tagging.web_tagger` and `tagging.web_tagging`; import them
+in `tagging.web_search`, `tagging.web_tagger` and `tagging.web_tagging`, and the local
+classifier (method `cosplay`) in `tagging.cosplay_tagger`; import them
 directly, never from here: migrations import this package, and must not load models.
 """
 
-from imvera.tagging.schema import MANUAL_SOURCE, WEB_SOURCE, ImageTag, ImageTagging, Tag, WebSearch
+from imvera.tagging.schema import (
+    COSPLAY_SOURCE,
+    MANUAL_SOURCE,
+    WEB_SOURCE,
+    ImageTag,
+    ImageTagging,
+    Tag,
+    WebSearch,
+)
 from imvera.tagging.service import (
     AppliedTag,
     TagChange,
@@ -23,6 +32,7 @@ from imvera.tagging.service import (
 from imvera.tagging.tags import InvalidTagError, TagName
 
 __all__ = [
+    "COSPLAY_SOURCE",
     "MANUAL_SOURCE",
     "WEB_SOURCE",
     "AppliedTag",
