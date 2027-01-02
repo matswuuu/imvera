@@ -40,7 +40,7 @@ app = typer.Typer(
     name="imvera",
     cls=_Group,
     help="Catalog, deduplicate and tag large image collections. Everything runs locally, "
-    "unless you point the AI commands (`duplicates ai-check`, `duplicates rank`, `tag ai`, "
+    "unless you point the AI commands (`duplicates ai-check`, `duplicates rank`, `tag`, "
     "and `watch`, which runs them) at a cloud API.",
     no_args_is_help=True,
     pretty_exceptions_enable=False,

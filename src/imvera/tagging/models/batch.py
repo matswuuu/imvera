@@ -1,4 +1,5 @@
-"""Ask an `ImageModel` behind an API server about many pictures, a few at a time.
+"""Ask an `ImageModel` behind an API server about many pictures, a few at a time
+(`ask_in_waves`; `run_in_waves` is the same loop for requests that send no picture).
 
 Pictures are decoded and sent in waves of `concurrency` requests. After each wave, `save`
 receives its answers; callers store them in their own short transaction, so no SQLite
@@ -64,15 +65,34 @@ def ask_in_waves[ItemT, ResultT](
 ) -> WaveRun[ItemT, ResultT]:
     """Run `model` (loaded, thread-safe) on the picture at `path_of(item)` for each item.
     `action` names the work in log messages ("Cannot {action} PATH: ...")."""
+    return run_in_waves(
+        lambda item: _ask(model, item, path_of(item), max_image_size),
+        items,
+        path_of=path_of,
+        save=save,
+        concurrency=concurrency,
+        action=action,
+    )
+
+
+def run_in_waves[ItemT, ResultT](
+    ask: Callable[[ItemT], Answered[ItemT, ResultT] | Unanswered[ItemT]],
+    items: Sequence[ItemT],
+    *,
+    path_of: Callable[[ItemT], str],
+    save: Callable[[list[Answered[ItemT, ResultT]]], None],
+    concurrency: int,
+    action: str,
+) -> WaveRun[ItemT, ResultT]:
+    """Call `ask` (thread-safe) for each item, `concurrency` at a time. `path_of(item)`
+    only names the item in log messages."""
     run = WaveRun[ItemT, ResultT]()
     consecutive_failures = 0
     with ThreadPoolExecutor(max_workers=concurrency, thread_name_prefix=action) as pool:
         while run.sent < len(items) and run.stopped is None:
             wave = items[run.sent : run.sent + concurrency]
             run.sent += len(wave)
-            futures = [
-                pool.submit(_ask, model, item, path_of(item), max_image_size) for item in wave
-            ]
+            futures = [pool.submit(ask, item) for item in wave]
             results: list[Answered[ItemT, ResultT] | Unanswered[ItemT]] = []
             for future in futures:
                 try:

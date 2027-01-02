@@ -25,8 +25,8 @@ from imvera.cli.duplicates import (
     run_remove,
 )
 from imvera.cli.scan import run_scan, scan_roots
-from imvera.cli.tags import run_ai_tagging, tagging_model
-from imvera.config import AutoRemoveMethod
+from imvera.cli.tags import run_ai_tagging_method, run_web_tagging_method, tagging_model
+from imvera.config import AutoRemoveMethod, TaggingMethod
 from imvera.errors import ImveraError
 from imvera.workers import ChangeWatcher, Trigger, WatchLoop
 
@@ -56,7 +56,7 @@ def watch(
     watch.interval.
 
     Each run scans the roots, then runs the steps switched on in the `watch` config
-    section: `tag ai`, `duplicates find`, `duplicates ai-check`, `duplicates rank` and
+    section: `tag`, `duplicates find`, `duplicates ai-check`, `duplicates rank` and
     `duplicates remove`, with the same settings and safety checks as those commands.
     Removed files only ever go to the trash. A run after a file change stops after the
     scan if the scan found nothing new, changed or missing. The AI steps are skipped while
@@ -164,7 +164,7 @@ class _Pipeline:
         self._rank = steps.rank and has_model and ranks_with_ai(settings.deduplication)
         self._remove = steps.remove
         if watch.tagging and not self._tag:
-            logger.info("tag ai: off, no vision model configured (tagging.model)")
+            logger.info("tag: off, no vision model configured (tagging.model)")
         if steps.ai_check and not has_model:
             logger.info("duplicates ai-check: off, no vision model configured")
         if steps.rank and not self._rank:
@@ -242,26 +242,67 @@ class _Pipeline:
         )
 
     def _tag_pictures(self) -> None:
+        """`imvera tag`, each method as its own step: one that fails doesn't stop the next."""
+        order = self._state.settings.tagging.order
+        for position, method in enumerate(order):
+            if method == "web":
+                self._tag_from_web(order[:position])
+            else:
+                self._tag_with_model(order[:position])
+
+    def _tag_with_model(self, after: Sequence[TaggingMethod]) -> None:
         report = self._step(
-            "tag ai", lambda: run_ai_tagging(self._state, None, dry_run=self._dry_run)
+            "tag (ai)",
+            lambda: run_ai_tagging_method(self._state, None, after=after, dry_run=self._dry_run),
         )
         if report is None:
             return
         if report.dry_run:
             logger.info(
-                "%s: would tag %s", self._prefix("tag ai"), plural(report.pending, "picture")
+                "%s: would tag %s", self._prefix("tag (ai)"), plural(report.pending, "picture")
             )
             return
         tags = sum(len(item.tags) for item in report.tagged)
         logger.info(
-            "tag ai: tagged %s with %s, %d failed, %d left for later runs",
+            "tag (ai): tagged %s with %s, %d failed, %d left for later runs",
             plural(len(report.tagged), "picture"),
             plural(tags, "tag"),
             len(report.failed),
             report.pending,
         )
-        self._log_paths("tag ai: failed", [f"{i.target.path}: {i.message}" for i in report.failed])
-        self._check_stopped("tag ai", report.stopped)
+        self._log_paths(
+            "tag (ai): failed", [f"{i.target.path}: {i.message}" for i in report.failed]
+        )
+        self._check_stopped("tag (ai)", report.stopped)
+
+    def _tag_from_web(self, after: Sequence[TaggingMethod]) -> None:
+        report = self._step(
+            "tag (web)",
+            lambda: run_web_tagging_method(self._state, None, after=after, dry_run=self._dry_run),
+        )
+        if report is None:
+            return
+        if report.dry_run:
+            logger.info(
+                "%s: would upload %s to Google",
+                self._prefix("tag (web)"),
+                plural(report.searched, "picture"),
+            )
+            return
+        logger.info(
+            "tag (web): searched %s, tagged %d, %d failed, %d left for later runs; "
+            "%d searches this month",
+            plural(report.searched, "picture"),
+            len(report.tagged),
+            len(report.failed),
+            report.pending_searches,
+            report.searches_this_month,
+        )
+        self._log_paths(
+            "tag (web): failed", [f"{i.target.path}: {i.message}" for i in report.failed]
+        )
+        for reason in report.stopped:
+            self._check_stopped("tag (web)", reason)
 
     def _find_duplicates(self) -> bool:
         result = self._step("duplicates find", lambda: run_find(self._state, dry_run=self._dry_run))

@@ -1,12 +1,15 @@
-"""`imvera tag`: manual tags, and tags from a vision model (`imvera tag ai`). Tags belong to
+"""`imvera tag`: tags from a vision model and a reverse image search, in the configured order
+or from one of them (`--method`), and manual tags (`tag add`, `tag remove`). Tags belong to
 image content, so every copy of a file shares them."""
 
-from collections.abc import Sequence
+from collections.abc import Collection, Sequence
+from functools import partial
 from pathlib import Path
 from typing import Annotated, Any, Protocol
 
 import typer
 from sqlalchemy.orm import Session
+from typer.core import TyperGroup
 
 from imvera.catalog import File, FileStatus, find_files, present_files
 from imvera.cli.common import (
@@ -20,23 +23,49 @@ from imvera.cli.common import (
     plural,
     write_mode,
 )
-from imvera.config import AiDuplicateSettings, Settings
+from imvera.config import AiDuplicateSettings, Settings, TaggingMethod
 from imvera.errors import ImveraError
 from imvera.storage import AccessMode, Database
 from imvera.tagging import (
     MANUAL_SOURCE,
+    AppliedTag,
     TagChange,
     TagName,
     add_manual_tags,
+    filled_namespaces,
+    outranked_tags,
     remove_manual_tags,
     tags_for_images,
 )
 from imvera.tagging.ai_tagger import TAGGER_VERSION, OpenAIImageTagger
-from imvera.tagging.ai_tagging import TaggingReport, TagTarget, run_tagging
+from imvera.tagging.ai_tagging import (
+    FailedImage,
+    TaggedImage,
+    TaggingReport,
+    TagTarget,
+    run_tagging,
+)
 from imvera.tagging.models import loaded
+from imvera.tagging.web_search import GoogleWebSearch
+from imvera.tagging.web_tagger import WebClueTagger
+from imvera.tagging.web_tagging import WebTaggingReport, run_web_tagging
+
+
+class _TagGroup(TyperGroup):
+    """`imvera tag ...` is short for `imvera tag run ...` unless it names a subcommand."""
+
+    def parse_args(self, ctx: Any, args: list[str]) -> list[str]:
+        if not args or (args[0] not in self.commands and args[0] != "--help"):
+            args = ["run", *args]
+        return super().parse_args(ctx, args)
+
 
 app = typer.Typer(
-    help="Add, remove and list tags; tag pictures with a vision model.", no_args_is_help=True
+    cls=_TagGroup,
+    help="Tag pictures with a vision model or a web search: `imvera tag [PATHS] [--method "
+    "web|ai]` (options: `imvera tag run --help`). The other commands add, remove and list "
+    "tags by hand.",
+    subcommand_metavar="[PATHS]... | COMMAND [ARGS]...",
 )
 
 PathsArgument = Annotated[list[Path], typer.Argument(help="Cataloged image files.")]
@@ -87,13 +116,23 @@ def remove(
 def list_tags(
     ctx: typer.Context,
     paths: PathsArgument,
+    show_all: Annotated[
+        bool,
+        typer.Option("--all", help="Also show tags overruled by a method earlier in the order."),
+    ] = False,
     output_format: FormatOption = OutputFormat.TEXT,
 ) -> None:
-    """Show the tags of images."""
+    """Show the tags of images.
+
+    In each namespace, the automatic tags are those of the first method in tagging.order
+    that found any; --all shows the others too.
+    """
     state = get_state(ctx)
     with state.open_database(AccessMode.READ) as db, db.session() as session:
         files = _require_cataloged(session, paths)
         applied = tags_for_images(session, {file.image_id for file in files.values()})
+    if not show_all:
+        applied = _without_outranked(applied, state.settings.tagging.order)
 
     if output_format is OutputFormat.JSON:
         emit_json(
@@ -125,8 +164,8 @@ def list_tags(
             typer.echo(f"  {tag.tag}  ({origin})")
 
 
-@app.command("ai")
-def ai(
+@app.command("run")
+def run(
     ctx: typer.Context,
     paths: Annotated[
         list[Path] | None,
@@ -135,12 +174,25 @@ def ai(
             show_default=False,
         ),
     ] = None,
+    method: Annotated[
+        TaggingMethod | None,
+        typer.Option(
+            "--method",
+            "-m",
+            help="Use only this method, whatever tagging.order says: web (reverse image search, "
+            "UPLOADS THE PICTURES TO GOOGLE) or ai (vision model). Default: every method in "
+            "tagging.order.",
+            show_default=False,
+        ),
+    ] = None,
     limit: Annotated[
         int | None,
         typer.Option(
             "--limit",
             ge=0,
-            help="Tag at most this many new pictures (default: tagging.max_images; 0 = no limit).",
+            help="Send at most this many new pictures per method (default: tagging.max_images "
+            "for ai, tagging.web.max_images for web; 0 = no limit). tagging.web.monthly_limit "
+            "applies either way.",
             show_default=False,
         ),
     ] = None,
@@ -148,56 +200,87 @@ def ai(
         bool,
         typer.Option(
             "--retag",
-            help="Also ask about pictures the model tagged before, replacing its tags (e.g. "
-            "after changing tagging.namespaces or min_confidence).",
+            help="Also tag pictures the method tagged before, replacing its tags (e.g. after "
+            "changing the model or tagging.namespaces). ai sends them again; web reads the "
+            "stored search results again and searches nothing twice.",
         ),
     ] = False,
     dry_run: DryRunOption = False,
     output_format: FormatOption = OutputFormat.TEXT,
 ) -> None:
-    """Tag pictures with a vision model.
+    """Tag pictures automatically. This is the default: `imvera tag [PATHS]` runs it.
 
-    The model (tagging.model, on the server in deduplication.ai: OpenAI's API or a local
-    OpenAI-compatible server such as Ollama, LM Studio, llama.cpp or vLLM) tags each
-    picture in the namespaces of tagging.namespaces, e.g. character:Raiden Shogun. The
-    pictures are sent to that server. Tags at or above tagging.min_confidence are stored
-    with the model as their source; manual tags are never changed. Each picture is asked
-    about once per model, so later runs only send new pictures.
+    Runs the methods in tagging.order, the most trusted first. Each namespace is filled by
+    the first method that finds something for it, and a later method skips pictures whose
+    namespaces are all filled already. Manual tags are never changed.
 
-    --dry-run sends nothing. Exits with 1 if the run stopped early because the server
-    could not be used.
+    ai: a vision model (tagging.model, on the server in deduplication.ai) looks at each
+    picture. The pictures are sent to that server.
+
+    web: UPLOADS THE PICTURES TO GOOGLE for a reverse image search (Cloud Vision Web
+    Detection; needs an API key in the environment variable named by
+    tagging.web.api_key_env, and may cost money). The same model then turns the page titles
+    and labels found into tags. Pictures with a manual character tag are skipped.
+
+    Each picture is sent once per method. --dry-run sends nothing; it counts for each method
+    the pictures not filled so far. Exits with 1 if a method stopped early because its
+    server could not be used.
     """
     state = get_state(ctx)
-    report = run_ai_tagging(state, paths, limit=limit, retag=retag, dry_run=dry_run)
+    order = (method,) if method else state.settings.tagging.order
     base_url = state.settings.deduplication.ai.base_url
-    if output_format is OutputFormat.JSON:
-        emit_json(_tagging_json(report, base_url))
-    else:
-        _print_tagging(report, base_url)
-    if report.stopped is not None:
+    as_json = output_format is OutputFormat.JSON
+    results: list[dict[str, Any]] = []
+    stopped = False
+    for position, current in enumerate(order):
+        after = order[:position]
+        if current == "web":
+            found = run_web_tagging_method(
+                state, paths, limit=limit, retag=retag, after=after, dry_run=dry_run
+            )
+            stopped = stopped or bool(found.stopped)
+            results.append({"method": current, **_web_json(found)})
+            show = partial(_print_web, found)
+        else:
+            report = run_ai_tagging_method(
+                state, paths, limit=limit, retag=retag, after=after, dry_run=dry_run
+            )
+            stopped = stopped or report.stopped is not None
+            results.append({"method": current, **_tagging_json(report, base_url)})
+            show = partial(_print_tagging, report, base_url)
+        if not as_json:
+            typer.echo(f"== {current}")
+            show()
+    if as_json:
+        emit_json(results)
+    if stopped:
         raise typer.Exit(1)
 
 
 def tagging_model(settings: Settings) -> str:
-    """The model `imvera tag ai` uses; "" if none is configured."""
+    """The model `imvera tag` uses; "" if none is configured."""
     return settings.tagging.model or settings.deduplication.ai.model
 
 
-def run_ai_tagging(
+def run_ai_tagging_method(
     state: AppState,
     paths: Sequence[Path] | None,
     *,
     limit: int | None = None,
     retag: bool = False,
+    after: Sequence[TaggingMethod] = (),
     dry_run: bool,
 ) -> TaggingReport:
-    """`imvera tag ai` without the output (also a step of `imvera watch`)."""
+    """The `ai` method of `imvera tag`, without the output (also a step of `imvera watch`).
+    Skips pictures the methods in `after` left nothing to add to."""
     settings = state.settings
     connection = _tagging_connection(settings)
     cap = settings.tagging.max_images if limit is None else limit
     with state.open_database(write_mode(dry_run)) as db:
         with db.session() as session, session.begin():
-            targets = _tag_targets(session, paths)
+            targets = _unfilled(
+                session, _tag_targets(session, paths), after, settings.tagging.namespaces
+            )
         if dry_run:
             return _run_tagging(db, settings, connection, targets, None, cap, retag, True)
         config = {
@@ -230,6 +313,34 @@ def _run_tagging(
         retag=retag,
         dry_run=dry_run,
     )
+
+
+def run_web_tagging_method(
+    state: AppState,
+    paths: Sequence[Path] | None,
+    *,
+    limit: int | None = None,
+    retag: bool = False,
+    after: Sequence[TaggingMethod] = (),
+    dry_run: bool,
+) -> WebTaggingReport:
+    """The `web` method of `imvera tag`, without the output (also a step of `imvera watch`).
+    Skips pictures the methods in `after` left nothing to add to."""
+    tagging = state.settings.tagging
+    tagger = WebClueTagger(_tagging_connection(state.settings), tagging)
+    with state.open_database(write_mode(dry_run)) as db:
+        with db.session() as session, session.begin():
+            targets = _unfilled(session, _tag_targets(session, paths), after, tagger.namespaces)
+        return run_web_tagging(
+            db,
+            targets,
+            searcher=GoogleWebSearch(),
+            tagger=tagger,
+            settings=tagging,
+            limit=tagging.web.max_images if limit is None else limit,
+            retag=retag,
+            dry_run=dry_run,
+        )
 
 
 def _tagging_connection(settings: Settings) -> AiDuplicateSettings:
@@ -275,6 +386,68 @@ def _tag_targets(session: Session, paths: Sequence[Path] | None) -> list[TagTarg
     return list(targets.values())
 
 
+def _without_outranked(
+    applied: dict[int, list[AppliedTag]], order: Sequence[TaggingMethod]
+) -> dict[int, list[AppliedTag]]:
+    shown: dict[int, list[AppliedTag]] = {}
+    for image_id, tags in applied.items():
+        outranked = outranked_tags(tags, order)
+        shown[image_id] = [tag for tag in tags if tag not in outranked]
+    return shown
+
+
+def _unfilled(
+    session: Session,
+    targets: list[TagTarget],
+    methods: Sequence[TaggingMethod],
+    namespaces: Collection[str],
+) -> list[TagTarget]:
+    """The targets that `methods` have not tagged in every one of `namespaces`."""
+    if not methods:
+        return targets
+    filled = filled_namespaces(session, methods)
+    wanted = set(namespaces)
+    return [target for target in targets if not wanted <= filled.get(target.image_id, set())]
+
+
+def _tagged_json(tagged: Sequence[TaggedImage]) -> list[dict[str, Any]]:
+    return [
+        {
+            "image_id": item.target.image_id,
+            "path": item.target.path,
+            "tags": [{"tag": str(p.tag), "confidence": p.confidence} for p in item.tags],
+            "dropped": item.dropped,
+        }
+        for item in tagged
+    ]
+
+
+def _failed_json(failed: Sequence[FailedImage]) -> list[dict[str, Any]]:
+    return [
+        {"image_id": item.target.image_id, "path": item.target.path, "message": item.message}
+        for item in failed
+    ]
+
+
+def _web_json(report: WebTaggingReport) -> dict[str, Any]:
+    return {
+        "dry_run": report.dry_run,
+        "source": report.source,
+        "model": report.model,
+        "pictures": report.targets,
+        "manually_tagged": report.manually_tagged,
+        "already_tagged": report.already_tagged,
+        "searched": report.searched,
+        "pending_searches": report.pending_searches,
+        "pending_tagging": report.pending_tagging,
+        "searches_this_month": report.searches_this_month,
+        "monthly_limit": report.monthly_limit,
+        "tagged": _tagged_json(report.tagged),
+        "failed": _failed_json(report.failed),
+        "stopped": report.stopped,
+    }
+
+
 def _tagging_json(report: TaggingReport, base_url: str) -> dict[str, Any]:
     return {
         "dry_run": report.dry_run,
@@ -285,19 +458,8 @@ def _tagging_json(report: TaggingReport, base_url: str) -> dict[str, Any]:
         "pictures": report.targets,
         "already_tagged": report.already_tagged,
         "pending": report.pending,
-        "tagged": [
-            {
-                "image_id": item.target.image_id,
-                "path": item.target.path,
-                "tags": [{"tag": str(p.tag), "confidence": p.confidence} for p in item.tags],
-                "dropped": item.dropped,
-            }
-            for item in report.tagged
-        ],
-        "failed": [
-            {"image_id": item.target.image_id, "path": item.target.path, "message": item.message}
-            for item in report.failed
-        ],
+        "tagged": _tagged_json(report.tagged),
+        "failed": _failed_json(report.failed),
         "stopped": report.stopped,
     }
 
@@ -320,20 +482,59 @@ def _print_tagging(report: TaggingReport, base_url: str) -> None:
                 f"{plural(report.pending, 'picture')} left for later runs (--limit or "
                 "tagging.max_images)."
             )
+    _echo_results(report.tagged, report.failed)
+    if report.stopped is not None:
+        typer.echo(f"Stopped early: {report.stopped}", err=True)
+
+
+def _print_web(report: WebTaggingReport) -> None:
+    if report.dry_run:
+        typer.echo("Dry run: nothing was sent to Google or the model, and nothing was stored.")
+    typer.echo(
+        f"Pictures: {report.targets} ({report.already_tagged} tagged from the web before, "
+        f"{report.manually_tagged} skipped: manual character tag)"
+    )
+    cap = f" of {report.monthly_limit}" if report.monthly_limit else ""
+    if report.dry_run:
+        typer.echo(
+            f"Would upload {plural(report.searched, 'picture')} to Google and read "
+            f"{plural(report.pending_tagging, 'stored result')}."
+        )
+    else:
+        tags = sum(len(item.tags) for item in report.tagged)
+        typer.echo(
+            f"Searched {plural(report.searched, 'picture')}; tagged "
+            f"{plural(len(report.tagged), 'picture')} with {plural(tags, 'tag')}, "
+            f"{len(report.failed)} failed"
+        )
+        if report.pending_tagging:
+            typer.echo(
+                f"{plural(report.pending_tagging, 'search result')} not read yet; the next run "
+                "does, without searching again."
+            )
+    typer.echo(f"Searches this month: {report.searches_this_month}{cap}")
+    if report.pending_searches:
+        typer.echo(
+            f"{plural(report.pending_searches, 'picture')} left for later runs (--limit, "
+            "tagging.web.max_images or tagging.web.monthly_limit)."
+        )
+    _echo_results(report.tagged, report.failed)
+    for reason in report.stopped:
+        typer.echo(f"Stopped early: {reason}", err=True)
+
+
+def _echo_results(tagged: Sequence[TaggedImage], failed: Sequence[FailedImage]) -> None:
     echo_list(
         "Tags:",
         [
             f"{item.target.path}: "
             + (", ".join(f"{p.tag} ({p.confidence:.2f})" for p in item.tags) or "(none)")
-            for item in report.tagged
+            for item in tagged
         ],
     )
     echo_list(
-        f"Failed ({len(report.failed)}):",
-        [f"{item.target.path}: {item.message}" for item in report.failed],
+        f"Failed ({len(failed)}):", [f"{item.target.path}: {item.message}" for item in failed]
     )
-    if report.stopped is not None:
-        typer.echo(f"Stopped early: {report.stopped}", err=True)
 
 
 def _change_tags(

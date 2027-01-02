@@ -257,18 +257,25 @@ def as_json(result: Result) -> Any:
     return json.loads(result.stdout)
 
 
+def ai_report(result: Result) -> Any:
+    """The report of the only method in the default order."""
+    (report,) = as_json(result)
+    assert report["method"] == "ai"
+    return report
+
+
 def listed_tags(invoke: Callable[..., Result], path: Path) -> list[tuple[str, str, float]]:
     (entry,) = as_json(invoke("tag", "list", path, "--format", "json"))
     return [(t["tag"], t["source"], t["confidence"]) for t in entry["tags"]]
 
 
-def test_tag_ai_stores_confident_tags_next_to_manual_ones(
+def test_tag_stores_confident_tags_next_to_manual_ones(
     invoke: Callable[..., Result], library: Path, use_tagger: UseTagger
 ) -> None:
     invoke("tag", "add", library / "big.jpg", "-t", "character:Raiden Shogun")
     tagger = use_tagger()
 
-    report = as_json(invoke("tag", "ai", "--format", "json"))
+    report = ai_report(invoke("tag", "--format", "json"))
 
     assert sorted(tagger.asked) == [SMALL, BIG]  # one request per picture, not per file
     assert tagger.loaded_with is not None
@@ -290,15 +297,15 @@ def test_tagged_pictures_are_not_sent_again(
     invoke: Callable[..., Result], library: Path, use_tagger: UseTagger
 ) -> None:
     use_tagger()
-    invoke("tag", "ai")
+    invoke("tag")
 
     again = use_tagger()
-    result = invoke("tag", "ai")
+    result = invoke("tag")
     assert again.asked == []  # also the small picture, which got no tags
     assert "Pictures: 2 (2 tagged before)" in result.stdout
 
     retag = use_tagger(lambda _: [TagPrediction(GENSHIN, 0.8)])
-    invoke("tag", "ai", "--retag", library / "big.jpg")
+    invoke("tag", "--retag", library / "big.jpg")
     assert retag.asked == [BIG]
     assert listed_tags(invoke, library / "big.jpg") == [
         ("series:Genshin Impact", "fake-vision", 0.8)  # replaced the model's earlier tags
@@ -312,11 +319,11 @@ def test_another_model_tags_again(
     configure: Callable[..., None],
 ) -> None:
     use_tagger()
-    invoke("tag", "ai")
+    invoke("tag")
     configure(model="other-vision")
 
     other = use_tagger(lambda _: [TagPrediction(KATANA, 0.6)])
-    invoke("tag", "ai", library / "big.jpg")
+    invoke("tag", library / "big.jpg")
 
     assert other.asked == [BIG]
     assert [tag[:2] for tag in listed_tags(invoke, library / "big.jpg")] == [
@@ -330,10 +337,10 @@ def test_paths_select_files_and_directories(
 ) -> None:
     tagger = use_tagger()
 
-    invoke("tag", "ai", library / "sub")
+    invoke("tag", library / "sub")
     assert tagger.asked == [BIG]
 
-    result = invoke("tag", "ai", library / "nope.jpg", expect=1)
+    result = invoke("tag", library / "nope.jpg", expect=1)
     assert "Not in the catalog" in result.output
 
 
@@ -341,15 +348,15 @@ def test_paths_select_files_and_directories(
 def test_dry_run_and_limit(invoke: Callable[..., Result], use_tagger: UseTagger) -> None:
     tagger = use_tagger()
 
-    result = invoke("tag", "ai", "--dry-run")
+    result = invoke("tag", "--dry-run")
     assert "Would tag 2 pictures." in result.stdout
     assert tagger.asked == []
     assert tagger.loaded_with is None
 
-    report = as_json(invoke("tag", "ai", "--limit", "1", "--format", "json"))
+    report = ai_report(invoke("tag", "--limit", "1", "--format", "json"))
     assert len(tagger.asked) == 1
     assert report["pending"] == 1
-    report = as_json(invoke("tag", "ai", "--dry-run", "--format", "json"))
+    report = ai_report(invoke("tag", "--dry-run", "--format", "json"))
     assert (report["already_tagged"], report["pending"]) == (1, 1)
 
 
@@ -360,12 +367,12 @@ def test_unusable_server_stops_the_run(
     answers: list[list[TagPrediction] | Exception] = [[], ModelUnavailableError("Cannot reach it")]
     use_tagger(lambda _: answers.pop(0))
 
-    report = as_json(invoke("tag", "ai", "--format", "json", expect=1))
+    report = ai_report(invoke("tag", "--format", "json", expect=1))
 
     assert "Cannot reach" in report["stopped"]
     assert len(report["tagged"]) == 1
     again = use_tagger()
-    invoke("tag", "ai")
+    invoke("tag")
     assert len(again.asked) == 1  # the first picture was recorded as tagged
 
 
@@ -375,23 +382,21 @@ def test_failed_pictures_are_reported_and_asked_again(
 ) -> None:
     use_tagger(lambda _: ModelAnswerError("no JSON tags in the answer"))
 
-    result = invoke("tag", "ai")
+    result = invoke("tag")
 
     assert "Tagged 0 pictures with 0 tags" in result.stdout
     assert "2 failed" in result.stdout
     assert "no JSON tags in the answer" in result.stdout
     again = use_tagger()
-    invoke("tag", "ai")
+    invoke("tag")
     assert len(again.asked) == 2
 
 
 @pytest.mark.usefixtures("library")
-def test_tag_ai_needs_a_model(
-    invoke: Callable[..., Result], configure: Callable[..., None]
-) -> None:
+def test_tag_needs_a_model(invoke: Callable[..., Result], configure: Callable[..., None]) -> None:
     configure(ai={"model": ""})
 
-    result = invoke("tag", "ai", expect=1)
+    result = invoke("tag", expect=1)
 
     assert "tagging.model" in result.output
 
@@ -403,7 +408,7 @@ def test_tagging_model_overrides_the_connection_model(
     configure(ai={"model": ""}, model="tagging-vision")
     tagger = use_tagger()
 
-    report = as_json(invoke("tag", "ai", "--format", "json"))
+    report = ai_report(invoke("tag", "--format", "json"))
 
     assert report["model"] == "tagging-vision"
     assert tagger.loaded_with is not None

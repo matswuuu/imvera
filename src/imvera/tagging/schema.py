@@ -1,9 +1,11 @@
 """Tag tables. Tags attach to image content (`images`), so they follow files that move.
-`image_taggings` records which pictures a vision model has tagged."""
+`image_taggings` records which pictures a model has tagged, `web_searches` the reverse
+image searches sent and what they found."""
 
 from datetime import datetime
+from typing import Any
 
-from sqlalchemy import CheckConstraint, ForeignKey, String, UniqueConstraint
+from sqlalchemy import JSON, CheckConstraint, ForeignKey, String, UniqueConstraint
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from imvera.catalog.schema import Image
@@ -11,6 +13,9 @@ from imvera.storage import Base
 
 MANUAL_SOURCE = "manual"
 """`image_tags.source` for tags a person applied. Automated taggers never touch these rows."""
+WEB_SOURCE = "google-web-detection"
+"""`image_tags.source` for tags from a reverse image search. Any other source is the name of
+a vision model."""
 
 
 class Tag(Base):
@@ -47,7 +52,7 @@ class ImageTag(Base):
 
 
 class ImageTagging(Base):
-    """A vision model tagged this picture (`imvera tag ai`). Recorded even when the model
+    """A vision model tagged this picture (`imvera tag`, method `ai`). Recorded even when the model
     found nothing worth a tag, so the picture isn't sent again. The tags themselves are
     `image_tags` rows whose source is the model.
 
@@ -67,3 +72,19 @@ class ImageTagging(Base):
     )
     tag_count: Mapped[int] = mapped_column(comment="Tags stored (at or above min_confidence)")
     tagged_at: Mapped[datetime]
+
+
+class WebSearch(Base):
+    """One reverse image search sent for a picture (`imvera tag`, method `web`). Searches
+    cost money, so results are kept and read again instead of searching again, and every row
+    counts towards the monthly limit, also a failed search."""
+
+    __tablename__ = "web_searches"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    image_id: Mapped[int] = mapped_column(ForeignKey(Image.id, ondelete="CASCADE"), index=True)
+    engine: Mapped[str] = mapped_column(String(64), comment="Search service that was asked")
+    searched_at: Mapped[datetime] = mapped_column(index=True)
+    clues: Mapped[dict[str, Any] | None] = mapped_column(
+        JSON(none_as_null=True), comment="What the search found; NULL when it failed"
+    )

@@ -1,5 +1,6 @@
 """A vision model, reached through an OpenAI-compatible Chat Completions API, that tags one
-picture with `namespace:name` tags from the configured namespaces. `imvera tag ai` runs it.
+picture with `namespace:name` tags from the configured namespaces. It is the `ai`
+method of `imvera tag`.
 
 The connection is `imvera.tagging.models.openai_vision`'s (OpenAI's cloud API or a local
 server), configured in `deduplication.ai`; the namespaces and limits come from `tagging`.

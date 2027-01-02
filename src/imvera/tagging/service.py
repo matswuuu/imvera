@@ -6,14 +6,15 @@ taggers, refuses the manual source and only touches rows of the model it names.
 """
 
 from collections import defaultdict
-from collections.abc import Iterable, Sequence
+from collections.abc import Collection, Iterable, Sequence
 from dataclasses import dataclass
 
 from sqlalchemy import delete, select
 from sqlalchemy.orm import Session
 
+from imvera.config import TaggingMethod
 from imvera.storage import utcnow
-from imvera.tagging.schema import MANUAL_SOURCE, ImageTag, Tag
+from imvera.tagging.schema import MANUAL_SOURCE, WEB_SOURCE, ImageTag, Tag
 from imvera.tagging.tags import TagName
 
 
@@ -167,6 +168,44 @@ def tags_for_images(session: Session, image_ids: Iterable[int]) -> dict[int, lis
             )
         )
     return dict(result)
+
+
+def outranked_tags(
+    applied: Iterable[AppliedTag], order: Sequence[TaggingMethod]
+) -> set[AppliedTag]:
+    """The tags of one image that a more trusted method overrules: in each namespace, only
+    the first method in `order` with any tag counts. Manual tags, and tags from methods not
+    in `order`, neither overrule nor are overruled."""
+    ranked = [
+        (order.index(method), tag)
+        for tag in applied
+        if not tag.is_manual and (method := _method(tag.source)) in order
+    ]
+    best: dict[str, int] = {}
+    for rank, tag in ranked:
+        namespace = tag.tag.namespace
+        best[namespace] = min(rank, best.get(namespace, rank))
+    return {tag for rank, tag in ranked if rank > best[tag.tag.namespace]}
+
+
+def filled_namespaces(session: Session, methods: Collection[TaggingMethod]) -> dict[int, set[str]]:
+    """Image -> the namespaces in which one of `methods` has tagged it."""
+    stmt = (
+        select(ImageTag.image_id, ImageTag.source, Tag.namespace)
+        .join(ImageTag.tag)
+        .where(ImageTag.source != MANUAL_SOURCE)
+        .distinct()
+    )
+    filled: dict[int, set[str]] = defaultdict(set)
+    for image_id, source, namespace in session.execute(stmt):
+        if _method(source) in methods:
+            filled[image_id].add(namespace)
+    return dict(filled)
+
+
+def _method(source: str) -> TaggingMethod:
+    """The method behind an automated tag's source."""
+    return "web" if source == WEB_SOURCE else "ai"
 
 
 def get_or_create_tags(session: Session, names: Iterable[TagName]) -> dict[TagName, Tag]:

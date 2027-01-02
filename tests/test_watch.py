@@ -24,6 +24,7 @@ from imvera.quality import Assessment
 from imvera.tagging import TagName
 from imvera.tagging.models import ImageModel, TagPrediction
 from imvera.tagging.models.openai_vision import ModelUnavailableError
+from imvera.tagging.web_search import WebClues
 from imvera.workers import ChangeWatcher, Trigger, WatchLoop, is_relevant
 
 # --- which events count ---------------------------------------------------------------------
@@ -318,6 +319,33 @@ def test_watch_tags_with_the_vision_model(
     assert len(tagger.asked) == 3  # a.jpg and its copy are one picture
     (entry,) = as_json(invoke("tag", "list", library / "big.jpg", "-f", "json"))
     assert [t["tag"] for t in entry["tags"]] == [str(RAIDEN)]
+
+
+@pytest.mark.parametrize("enabled", [False, True])
+def test_watch_searches_the_web_only_when_listed_in_the_order(
+    invoke: Callable[..., Result],
+    configure: Callable[..., None],
+    library: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    enabled: bool,
+) -> None:
+    searcher = FakeImageModel[WebClues](lambda _: WebClues())
+    monkeypatch.setattr(imvera.cli.tags, "GoogleWebSearch", lambda: searcher)
+    tagger = FakeImageModel[list[TagPrediction]](lambda _: [TagPrediction(RAIDEN, 0.9)])
+    monkeypatch.setattr(imvera.cli.tags, "OpenAIImageTagger", lambda: tagger)
+    configure(
+        deduplication={"ai": {"model": "fake-vision", "concurrency": 1}},
+        watch={
+            "deduplication": {"ai_check": False, "rank": False},
+        },
+        **({"tagging": {"order": ["web", "ai"]}} if enabled else {}),
+    )
+    invoke("watch", library, "--once", "--dry-run")
+    assert searcher.asked == []
+
+    invoke("watch", library, "--once")
+    assert len(searcher.asked) == (3 if enabled else 0)
+    assert len(tagger.asked) == 3
 
 
 def test_near_duplicates_wait_for_their_assessment(

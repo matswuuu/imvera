@@ -165,10 +165,29 @@ TAG_NAMESPACE_PATTERN = r"^[a-z0-9][a-z0-9_.-]{0,63}$"
 """What a tag namespace may look like (`imvera.tagging.TagName` enforces the same)."""
 
 
-class TaggingSettings(_Section):
-    """`imvera tag ai`: a vision model tags pictures. It reaches the server configured in
-    `deduplication.ai`; only the model may differ."""
+type TaggingMethod = Literal["web", "ai"]
+"""How pictures are tagged automatically, for `tagging.order`: a reverse image search
+(`web`) or a vision model (`ai`)."""
 
+
+class WebTaggingSettings(_Section):
+    """The `web` method of `imvera tag`: a reverse image search with Google Cloud Vision."""
+
+    api_key_env: Annotated[str, Field(pattern=r"^[A-Za-z_][A-Za-z0-9_]*$")]
+    namespaces: tuple[str, ...]
+    """Which of `tagging.namespaces` web results may fill."""
+    monthly_limit: Annotated[int, Field(ge=0)]
+    max_images: Annotated[int, Field(ge=0)]
+    max_image_size: Annotated[int, Field(ge=64, le=4096)]
+    timeout: Annotated[float, Field(gt=0)]
+
+
+class TaggingSettings(_Section):
+    """Automatic tagging (`imvera tag`). The model is on the server
+    configured in `deduplication.ai`; only its name may differ."""
+
+    order: Annotated[tuple[TaggingMethod, ...], Field(min_length=1)]
+    """The methods `imvera tag` and `watch` run, the most trusted first."""
     model: str
     """Model name as the server knows it; "" uses `deduplication.ai.model`."""
     namespaces: dict[Annotated[str, Field(pattern=TAG_NAMESPACE_PATTERN)], str]
@@ -177,6 +196,12 @@ class TaggingSettings(_Section):
     min_confidence: Annotated[float, Field(ge=0, le=1)]
     max_tags: Annotated[int, Field(ge=1, le=200)]
     max_images: Annotated[int, Field(ge=0)]
+    web: WebTaggingSettings
+
+    @field_validator("order")
+    @classmethod
+    def _unique(cls, value: tuple[TaggingMethod, ...]) -> tuple[TaggingMethod, ...]:
+        return tuple(dict.fromkeys(value))
 
     @field_validator("namespaces", mode="before")
     @classmethod

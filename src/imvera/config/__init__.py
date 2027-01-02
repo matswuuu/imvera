@@ -27,10 +27,12 @@ from imvera.config.settings import (
     PerceptualHashSettings,
     ScannerSettings,
     Settings,
+    TaggingMethod,
     TaggingSettings,
     TrashSettings,
     WatchDeduplicationSettings,
     WatchSettings,
+    WebTaggingSettings,
 )
 
 __all__ = [
@@ -50,10 +52,12 @@ __all__ = [
     "PerceptualHashSettings",
     "ScannerSettings",
     "Settings",
+    "TaggingMethod",
     "TaggingSettings",
     "TrashSettings",
     "WatchDeduplicationSettings",
     "WatchSettings",
+    "WebTaggingSettings",
     "deep_merge",
     "find_config_file",
     "load_settings",

@@ -1,4 +1,4 @@
-"""`imvera tag ai`: ask a vision model to tag pictures, and store its tags.
+"""The `ai` method of `imvera tag`: ask a vision model to tag pictures, and store its tags.
 
 Tags attach to image content and are stored as `image_tags` rows whose source is the
 model name as the server knows it (source_version: the tagger version), next to manual

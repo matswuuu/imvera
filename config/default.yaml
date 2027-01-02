@@ -146,13 +146,25 @@ deduplication:
   # [] means every removal needs approval.
   auto_remove: [exact]
 
-# `imvera tag ai`: a vision model tags pictures (namespace:name, e.g. character:Raiden
+# `imvera tag`: a vision model tags pictures (namespace:name, e.g. character:Raiden
 # Shogun). It uses the server and connection settings in deduplication.ai (base_url,
 # api_key_env, response_format, image size, timeout, concurrency, ...); the pictures are
 # sent to that server. Model tags are stored per model next to manual tags, which are never
 # changed. Each picture is tagged once per model: after changing the namespaces or
-# min_confidence, `imvera tag ai --retag` asks again.
+# min_confidence, `imvera tag --retag` asks again.
 tagging:
+  # How `imvera tag` and `imvera watch` tag pictures, the most trusted method first:
+  #   web  a reverse image search (see `web` below). UPLOADS THE PICTURES
+  #        TO GOOGLE, so it is not listed by default.
+  #   ai   the vision model
+  # Each namespace is filled by the first method that finds something for it: with
+  # [web, ai], a character found on the web replaces the model's guess, and the model
+  # still adds `general` tags and whatever the web didn't know. A later method skips
+  # pictures whose namespaces are all filled already. Nothing is deleted: `tag list --all`
+  # also shows outranked tags, and changing the order applies at once. Manual tags always
+  # count; so do tags from a method that is not listed. `imvera tag --method web` (or `ai`)
+  # runs one method on its own, listed or not.
+  order: [ai]
   # Model name as the server knows it; it must accept image input. "" = deduplication.ai.model.
   model: ""
   # The namespaces the model may use, each with a description of what belongs in it (the
@@ -172,9 +184,31 @@ tagging:
   min_confidence: 0.5
   # At most this many tags per picture, the most confident first.
   max_tags: 25
-  # `imvera tag ai` tags at most this many new pictures per run; 0 = no limit. `--limit`
+  # The `ai` method tags at most this many new pictures per run; 0 = no limit. `--limit`
   # overrides it.
   max_images: 500
+  # The `web` method: look each picture up with a reverse image search (Google Cloud Vision
+  # Web Detection) and let the model above (here a text-only one will do) turn the page
+  # titles and labels found into tags. Helps with characters the vision model doesn't
+  # know. THE PICTURES ARE UPLOADED TO GOOGLE; nothing is sent unless you run `tag --method
+  # web` or list `web` in the order above, and set the API key. Pictures with a manual `character`
+  # tag are skipped. Each picture is searched once: the result is kept in the catalog.
+  web:
+    # Environment variable holding the Google Cloud API key (Cloud Vision API enabled).
+    api_key_env: GOOGLE_VISION_API_KEY
+    # Which of the namespaces above web results may fill.
+    namespaces: [character, series]
+    # Searches per calendar month (UTC), failed ones included; 0 = no limit. Google's first
+    # 1000 a month were free in January 2027, then about $3.50 per 1000:
+    # https://cloud.google.com/vision/pricing
+    monthly_limit: 1000
+    # At most this many new searches per run; 0 = no limit. `--limit` overrides it.
+    max_images: 100
+    # Pictures are scaled down so their longest side is at most this many pixels; they are
+    # sent as JPEG without their metadata (no EXIF, no location, no file name).
+    max_image_size: 1024
+    # Seconds per search.
+    timeout: 60
 
 trash:
   # Where removed files go. `imvera restore` moves them back; `imvera trash purge` deletes
@@ -201,7 +235,8 @@ watch:
   debounce: 30s
   # Also run this often, whether or not a change was seen. 0 = only after changes.
   interval: 6h
-  # `imvera tag ai`: tag new pictures (at most tagging.max_images per run).
+  # `imvera tag`: tag new pictures with the methods in tagging.order (per run at most
+  # tagging.max_images with `ai` and tagging.web.max_images with `web`).
   tagging: true
   deduplication:
     # `imvera duplicates find`: rebuild the exact and near groups.
